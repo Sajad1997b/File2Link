@@ -7,7 +7,7 @@ import sys
 import time
 
 import requests
-from telethon import TelegramClient, types
+from telethon import TelegramClient, errors, types
 from telethon.sessions import StringSession
 
 API_ID = int(os.environ["API_ID"])
@@ -109,6 +109,80 @@ def write_part(src, dst_path: str, limit: int):
             written += len(chunk)
 
 
+CHUNK = 1024 * 1024  # حداکثر اندازه هر درخواست تلگرام
+SEGMENT_CHUNKS = 8  # هر تکه ۸ مگابایت
+WORKERS = int(os.getenv("DOWNLOAD_WORKERS", "8"))  # تعداد درخواست هم‌زمان
+
+
+async def parallel_download(client, loc, path, size, dc_id, progress):
+    """دانلود با چند درخواست هم‌زمان؛ هر تکه ۸ مگابایتی مستقل است و در صورت خطا دوباره تلاش می‌شود."""
+    with open(path, "wb") as f:
+        f.truncate(size)
+    out = open(path, "r+b")
+    seg_bytes = CHUNK * SEGMENT_CHUNKS
+    queue = asyncio.Queue()
+    for i in range(math.ceil(size / seg_bytes)):
+        queue.put_nowait(i)
+    done = [0]
+
+    async def worker():
+        while True:
+            try:
+                i = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            start = i * seg_bytes
+            expected = min(seg_bytes, size - start)
+            for attempt in range(6):
+                try:
+                    parts = []
+                    async for chunk in client.iter_download(
+                        loc,
+                        offset=start,
+                        limit=SEGMENT_CHUNKS,
+                        request_size=CHUNK,
+                        file_size=size,
+                        dc_id=dc_id,
+                    ):
+                        parts.append(bytes(chunk))
+                    data = b"".join(parts)
+                    if len(data) != expected:
+                        raise IOError(f"تکه {i}: {len(data)} بایت به‌جای {expected}")
+                    out.seek(start)
+                    out.write(data)
+                    done[0] += len(data)
+                    break
+                except errors.FloodWaitError as e:
+                    await asyncio.sleep(e.seconds + 1)
+                except Exception:
+                    if attempt == 5:
+                        raise
+                    await asyncio.sleep(2 * (attempt + 1))
+            else:
+                raise RuntimeError(f"دانلود تکه {i} بعد از چند تلاش ناموفق بود")
+
+    async def monitor():
+        t0 = time.time()
+        while True:
+            await asyncio.sleep(5)
+            speed = done[0] / max(time.time() - t0, 1)
+            await progress(done[0], size, speed)
+
+    mon = asyncio.create_task(monitor())
+    tasks = [asyncio.create_task(worker()) for _ in range(WORKERS)]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        raise
+    finally:
+        mon.cancel()
+        out.close()
+    if done[0] != size:
+        raise IOError(f"حجم دانلودشده ({done[0]}) با حجم فایل ({size}) برابر نیست")
+
+
 async def main():
     client = TelegramClient(StringSession(), API_ID, API_HASH, receive_updates=False)
     await client.start(bot_token=BOT_TOKEN)
@@ -127,18 +201,21 @@ async def main():
 
         last = [0.0]
 
-        async def progress(cur, total):
+        async def progress(cur, total, speed):
             now = time.time()
             if now - last[0] < 10:
                 return
             last[0] = now
-            await say(f"⬇️ دریافت از تلگرام روی گیت‌هاب: {cur * 100 // total}% ({fmt_size(cur)} / {fmt_size(total)})")
+            await say(
+                f"⬇️ دریافت از تلگرام روی گیت‌هاب: {cur * 100 // total}% "
+                f"({fmt_size(cur)} / {fmt_size(total)}) — {fmt_size(speed)}/s"
+            )
 
         await say("⬇️ شروع دریافت از تلگرام...")
         loc = types.InputDocumentFileLocation(
             id=DOC_ID, access_hash=ACCESS_HASH, file_reference=FILE_REF, thumb_size=""
         )
-        await client.download_file(loc, file=path, file_size=SIZE, dc_id=DC_ID, progress_callback=progress)
+        await parallel_download(client, loc, path, SIZE, DC_ID, progress)
 
         size = os.path.getsize(path)
         release_id = await asyncio.to_thread(get_release_id)
