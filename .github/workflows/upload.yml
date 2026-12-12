@@ -1,0 +1,58 @@
+name: Upload from Telegram
+
+on:
+  workflow_dispatch:
+    inputs:
+      file_name:
+        description: File name
+        required: true
+      size:
+        required: true
+      doc_id:
+        required: true
+      access_hash:
+        required: true
+      file_ref:
+        required: true
+      dc_id:
+        required: true
+      user_id:
+        required: true
+      user_hash:
+        required: true
+      status_id:
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install telethon cryptg requests
+
+      - name: Download from Telegram and upload to Release
+        run: python worker.py
+        env:
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IN_FILE_NAME: ${{ inputs.file_name }}
+          IN_SIZE: ${{ inputs.size }}
+          IN_DOC_ID: ${{ inputs.doc_id }}
+          IN_ACCESS_HASH: ${{ inputs.access_hash }}
+          IN_FILE_REF: ${{ inputs.file_ref }}
+          IN_DC_ID: ${{ inputs.dc_id }}
+          IN_USER_ID: ${{ inputs.user_id }}
+          IN_USER_HASH: ${{ inputs.user_hash }}
+          IN_STATUS_ID: ${{ inputs.status_id }}

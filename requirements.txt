@@ -1,0 +1,5 @@
+telethon
+cryptg
+requests[socks]
+python-dotenv
+python-socks[asyncio]

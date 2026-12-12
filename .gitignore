@@ -1,0 +1,18 @@
+# اطلاعات محرمانه
+.env
+
+# نشست تلگرام (شامل کلید ورود ربات است)
+*.session
+*.session-journal
+
+# پایتون
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ادیتور / سیستم‌عامل
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
